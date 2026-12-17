@@ -1,0 +1,50 @@
+# Study Tracker: nginx (client + reverse proxy), api (Express) and mongo.
+# Start everything:  docker compose up -d --build
+# All values come from the root .env file (see .env.example). No secret is written here.
+
+name: study-tracker
+
+services:
+  nginx:
+    build: ./client
+    restart: unless-stopped
+    # The ONLY published port of the stack.
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    depends_on:
+      - api
+
+  api:
+    build: ./server
+    restart: unless-stopped
+    # No "ports:" - only reachable inside the Compose network (nginx -> api:3000).
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # "mongo" is the service name; inside a container, localhost would be the API container itself.
+      MONGODB_URI: mongodb://${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}:${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}@mongo:27017/${MONGO_DB:-study_tracker}?authSource=admin
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    # No "ports:" - the database is never published.
+    environment:
+      # Creates the root user on the first start: authentication is enabled.
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # A ping does not need authentication; it succeeds once mongod accepts connections.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  # Named volume: survives "docker compose down", removed only by "docker compose down -v".
+  mongo-data:
