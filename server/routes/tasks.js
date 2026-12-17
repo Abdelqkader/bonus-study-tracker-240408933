@@ -85,7 +85,7 @@ router.post('/', async (req, res) => {
 
 router.patch('/:id', async (req, res) => {
   const task = await Task.findByIdAndUpdate(req.params.id, pick(req.body, UPDATE_FIELDS), {
-    new: true,
+    returnDocument: 'after',
     runValidators: true,
   }).populate('course', COURSE_FIELDS);
   if (!task) throw new HttpError(404, 'Task not found');

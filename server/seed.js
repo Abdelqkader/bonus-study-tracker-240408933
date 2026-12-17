@@ -38,7 +38,7 @@ try {
     const doc = await Course.findOneAndUpdate(
       { code: c.code },
       { $setOnInsert: c },
-      { upsert: true, new: true, runValidators: true },
+      { upsert: true, returnDocument: 'after', runValidators: true },
     );
     idByCode[c.code] = doc._id;
   }
