@@ -14,7 +14,7 @@ function toHttpError(err) {
   }
 
   if (err instanceof mongoose.Error.CastError) {
-    return new HttpError(400, 'Invalid id', [{ field: err.path, message: `"${err.value}" is not a valid id` }]);
+    return new HttpError(400, 'Invalid id', [{ field: err.path === '_id' ? 'id' : err.path, message: `"${err.value}" is not a valid id` }]);
   }
 
   if (err?.code === 11000) {
