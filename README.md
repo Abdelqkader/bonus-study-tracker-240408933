@@ -366,3 +366,40 @@ $ docker compose exec mongo mongosh --quiet -u "$MONGO_ROOT_USER" -p "$MONGO_ROO
 ```
 
 Without a user, MongoDB refuses the command (`requires authentication`). With the root user from `.env` the same command works. (The variables are read from my shell so the password does not appear here.)
+
+---
+
+## 5. Reasoning questions (Section 8)
+
+**Why are `app.js` and `server.js` separate files?**
+`app.js` only describes the application: middleware, routers and error handling. `server.js` does the side effects: it connects to MongoDB, waits for the connection and then calls `listen`. Because of this split the app can be imported without opening a port or a database connection (for example by tests, or by another entry point), and starting/stopping logic (retries, graceful shutdown on SIGTERM) stays in one place and does not mix with the routes.
+
+**Why must the error-handling middleware be registered last? What would happen if it were registered before the routers?**
+Express runs middleware in the order of registration, and `next(err)` (or a rejected promise in Express 5) jumps to the next *error* middleware that comes **after** the current position. If the handler were registered before the routers, an error thrown in a route would find no error middleware after it, so Express would use its default handler and send an HTML page with a stack trace (in development) instead of our JSON shape. The not-found middleware also has to be after the routers, otherwise every request would become a 404.
+
+**Why does refreshing the browser on `/courses/:id` return 404 when the server only serves files, and how does `try_files` fix it?**
+`/courses/:id` is a route that only exists inside React Router in the browser; there is no file `courses/6b24…` in the `dist` folder. When the user clicks a link, React changes the URL without asking the server, but a refresh sends a real request for that path and a plain file server answers 404. `try_files $uri $uri/ /index.html;` tells nginx to serve the file if it exists, otherwise to answer with `index.html`; the browser then loads the React app, which reads the URL and shows the right page.
+
+**Why does the API connect to `mongo:27017` inside Compose, and why would `localhost:27017` fail?**
+Every container has its own network namespace, so inside the API container `localhost` is the API container itself, where nothing listens on 27017. Compose puts all services on one network with an internal DNS server, and each service name (`mongo`) resolves to that service's container. So `mongo:27017` reaches the database container, and it works without publishing the database port to the host.
+
+## 6. Self-study notes
+
+**Waiting for MongoDB in Compose.**
+`depends_on` alone only waits until the container is *started*, not until the database accepts connections. A `healthcheck` runs a command in the container (here `mongosh --eval "db.adminCommand('ping').ok"` every 5 s) and marks it `healthy` when the command succeeds; `depends_on: mongo: condition: service_healthy` makes Compose start the API only after that. I used **both** approaches: the healthcheck + `service_healthy` for a clean start order, and a retry loop in `server.js` (20 attempts, 3 s apart) because the database can also be restarted later; with `restart: unless-stopped` the API container also comes back if it ever exits.
+
+**Pagination with Mongoose.**
+`find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit)` returns one page, and `countDocuments(filter)` returns the total so the client can compute the number of pages; I run both with `Promise.all`. A stable `sort` is required, otherwise the same document can appear on two pages. `limit` needs a maximum (50 here) because a client could otherwise ask for `limit=1000000` and make the server read and send the whole collection, which costs memory and time (an easy denial of service). `skip` still walks over the skipped documents, so very deep pages are slow; an index on the sort field helps.
+
+**Compose environment handling.**
+`environment:` sets variables directly in a container (`NODE_ENV: production`). `env_file:` loads every line of a file into the container as variables. `${VARIABLE}` interpolation is different: Compose reads the root `.env` (next to `compose.yaml`) and replaces `${...}` *in the YAML file itself* before anything starts; the values do not automatically go into containers. I use interpolation so the root `.env` is the single place for credentials, and `environment:` to give each container exactly what it needs (for example the API gets only `MONGODB_URI`, not the raw root password variable). `${VAR:?message}` makes Compose stop when a required value is missing, and `${VAR:-default}` gives a default.
+
+## 7. Challenges
+
+- **One error shape for everything.** Express' JSON parser throws its own `SyntaxError` for a broken body; I recognise it by `err.type === 'entity.parse.failed'`. Mongoose `CastError` reports the path `_id`, which I rename to `id` so the details match the public field name.
+- **Express 5 and async routes.** At first I wanted try/catch in every route; Express 5 forwards rejected promises to the error handler by itself, so the routes just `throw new HttpError(...)` or let Mongoose errors propagate.
+- **Validators on update.** `findByIdAndUpdate` skips schema validation by default, so an invalid status was saved; `runValidators: true` fixed it. Mongoose 9 also warns that the `new: true` option is deprecated, so I use `returnDocument: 'after'`.
+- **Status filter vs. immutable updates.** When the list is filtered by `todo` and a task is changed to `done`, simply replacing the item in the array kept a `done` task in a `todo` list. Now the hook replaces the item with `map` when it still matches, and reloads the page when it does not.
+- **nginx and the API container's IP.** nginx resolves `proxy_pass http://api:3000` once at start-up. After re-creating only the API container it could keep an old address, so I use Docker's DNS (`resolver 127.0.0.11`) with a variable in `proxy_pass`, which resolves `api` at request time. I also return the API's JSON error shape when the API is down (502).
+- **Non-root images.** The normal nginx image starts as root and listens on 80; I switched to `nginxinc/nginx-unprivileged`, which runs as a normal user and listens on 8080, and the API image runs as the `node` user.
+- **Compose project name.** My local folder name contains spaces and brackets, so Compose generated an ugly project name; `name: study-tracker` in `compose.yaml` makes container and volume names the same on every machine.
