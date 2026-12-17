@@ -133,3 +133,236 @@ Every error has the same shape:
 ```json
 { "error": { "status": 400, "message": "Validation failed", "details": [ { "field": "title", "message": "Title is required" } ] } }
 ```
+
+---
+
+## 4. Testing evidence (Section 7)
+
+All commands were run on my Mac against the Compose stack (`docker compose up -d --build`, then `docker compose exec api node seed.js`). Some response headers (Date, ETag, Connection...) are left out to keep it short.
+
+### 4.1 `docker compose ps` – only nginx publishes a port
+
+```
+$ docker compose ps
+NAME                    IMAGE                 COMMAND                  SERVICE   CREATED              STATUS                        PORTS
+study-tracker-api-1     study-tracker-api     "docker-entrypoint.s…"   api       About a minute ago   Up About a minute             3000/tcp
+study-tracker-mongo-1   mongo:8               "docker-entrypoint.s…"   mongo     About a minute ago   Up About a minute (healthy)   27017/tcp
+study-tracker-nginx-1   study-tracker-nginx   "/docker-entrypoint.…"   nginx     About a minute ago   Up About a minute             0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp
+```
+
+`api` shows `3000/tcp` and `mongo` `27017/tcp`: these are only the ports the containers listen on inside the Compose network. Only `nginx` has a mapping to the host (`0.0.0.0:8080->8080/tcp`).
+
+### 4.2 Error responses (one JSON shape)
+
+**Malformed JSON → 400**
+
+```
+$ curl -s -i -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -d '{"title": "Broken",'
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":400,"message":"Invalid JSON","details":[]}}
+```
+
+**Malformed id → 400**
+
+```
+$ curl -s -i http://localhost:8080/api/tasks/not-an-id
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":400,"message":"Invalid id","details":[{"field":"id","message":"\"not-an-id\" is not a valid id"}]}}
+```
+
+**Unknown id → 404**
+
+```
+$ curl -s -i http://localhost:8080/api/tasks/6650f0f0f0f0f0f0f0f0f0f0
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":404,"message":"Task not found","details":[]}}
+```
+
+**Validation failure → 400 with the failed fields**
+
+```
+$ curl -s -i -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -d '{"title":"","course":"6b240bc81dae1f5a87bb5946","status":"later"}'
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":400,"message":"Validation failed","details":[{"field":"title","message":"Title is required"},{"field":"status","message":"Status must be one of: todo, doing, done"}]}}
+```
+
+**Duplicate course code → 409 (unique index, error 11000)**
+
+```
+$ curl -s -i -X POST http://localhost:8080/api/courses -H 'Content-Type: application/json' -d '{"name":"Web Programming again","code":"cmp309"}'
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":409,"message":"Duplicate value","details":[{"field":"code","message":"This code is already used"}]}}
+```
+
+**Deleting a course that still has tasks → 409**
+
+```
+$ curl -s -i -X DELETE http://localhost:8080/api/courses/6b240bc81dae1f5a87bb5946
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":409,"message":"Course CMP309 still has 4 task(s). Delete its tasks first.","details":[]}}
+```
+
+**Unknown URL → 404 (JSON, not HTML)**
+
+```
+$ curl -s -i http://localhost:8080/api/does-not-exist
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":404,"message":"Cannot GET /api/does-not-exist","details":[]}}
+```
+
+**Creating a task for a course that does not exist → 404**
+
+```
+$ curl -s -i -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -d '{"title":"Ghost","course":"6650f0f0f0f0f0f0f0f0f0f0"}'
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":404,"message":"Course 6650f0f0f0f0f0f0f0f0f0f0 does not exist","details":[]}}
+```
+
+### 4.3 Task listing
+
+**Status filter**
+
+```
+$ curl -s 'http://localhost:8080/api/tasks?status=doing'
+{"items":[{"title":"Finish the project delivery report","course":{"code":"CMP307","name":"Database Management Systems","id":"6b240bc81dae1f5a87bb5947"},"createdAt":"2026-12-17T16:20:24.073Z","dueDate":"2026-12-21T00:00:00.000Z","status":"doing","updatedAt":"2026-12-17T16:20:24.073Z","id":"6b240bc81dae1f5a87bb594d"},{"title":"Build the client Docker image","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"createdAt":"2026-12-17T16:20:24.072Z","status":"doing","updatedAt":"2026-12-17T16:20:24.072Z","id":"6b240bc81dae1f5a87bb594b"}],"page":1,"limit":10,"total":2}
+```
+
+**Course filter (limit=3)**
+
+```
+$ curl -s 'http://localhost:8080/api/tasks?course=6b240bc81dae1f5a87bb5946&limit=3'
+{"items":[{"title":"Write the README evidence","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"createdAt":"2026-12-17T16:20:24.072Z","dueDate":"2026-12-17T00:00:00.000Z","status":"todo","updatedAt":"2026-12-17T16:20:24.072Z","id":"6b240bc81dae1f5a87bb594c"},{"title":"Build the client Docker image","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"createdAt":"2026-12-17T16:20:24.072Z","status":"doing","updatedAt":"2026-12-17T16:20:24.072Z","id":"6b240bc81dae1f5a87bb594b"},{"title":"Write the central error handler","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"createdAt":"2026-12-17T16:20:24.071Z","status":"done","updatedAt":"2026-12-17T16:20:24.071Z","id":"6b240bc81dae1f5a87bb594a"}],"page":1,"limit":3,"total":4}
+```
+
+**Page two with limit=2**
+
+```
+$ curl -s 'http://localhost:8080/api/tasks?page=2&limit=2'
+{"items":[{"title":"Revise normalisation","course":{"code":"CMP307","name":"Database Management Systems","id":"6b240bc81dae1f5a87bb5947"},"createdAt":"2026-12-17T16:20:24.074Z","status":"todo","updatedAt":"2026-12-17T16:20:24.074Z","id":"6b240bc81dae1f5a87bb594f"},{"title":"Record the demo video","course":{"code":"CMP307","name":"Database Management Systems","id":"6b240bc81dae1f5a87bb5947"},"createdAt":"2026-12-17T16:20:24.073Z","dueDate":"2026-12-20T00:00:00.000Z","status":"todo","updatedAt":"2026-12-17T16:20:24.073Z","id":"6b240bc81dae1f5a87bb594e"}],"page":2,"limit":2,"total":9}
+```
+
+**Invalid query value → 400**
+
+```
+$ curl -s -i 'http://localhost:8080/api/tasks?status=later&limit=500'
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":{"status":400,"message":"Invalid query parameters","details":[{"field":"status","message":"status must be one of: todo, doing, done"}]}}
+```
+
+Tasks are sorted newest first, and the `course` field is the course object (`id`, `name`, `code`).
+
+### 4.4 Persistence across `docker compose down`
+
+```
+$ curl -s -X POST http://localhost:8080/api/tasks -H 'Content-Type: application/json' -d '{"title":"Survive docker compose down","course":"6b240bc81dae1f5a87bb5946"}'
+{"title":"Survive docker compose down","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"status":"todo","createdAt":"2026-12-17T16:21:36.485Z","updatedAt":"2026-12-17T16:21:36.485Z","id":"6b240c10de59b969f3d6d17b"}
+
+$ docker compose down
+ Container study-tracker-nginx-1 Stopping 
+ Container study-tracker-nginx-1 Stopped 
+ Container study-tracker-nginx-1 Removing 
+ Container study-tracker-nginx-1 Removed 
+ Container study-tracker-api-1 Stopping 
+ Container study-tracker-api-1 Stopped 
+ Container study-tracker-api-1 Removing 
+ Container study-tracker-api-1 Removed 
+ Container study-tracker-mongo-1 Stopping 
+ Container study-tracker-mongo-1 Stopped 
+ Container study-tracker-mongo-1 Removing 
+ Container study-tracker-mongo-1 Removed 
+ Network study-tracker_default Removing 
+ Network study-tracker_default Removed 
+
+$ docker compose up -d
+ Network study-tracker_default Creating 
+ Network study-tracker_default Created 
+ Container study-tracker-mongo-1 Creating 
+ Container study-tracker-mongo-1 Created 
+ Container study-tracker-api-1 Creating 
+ Container study-tracker-api-1 Created 
+ Container study-tracker-nginx-1 Creating 
+ Container study-tracker-nginx-1 Created 
+ Container study-tracker-mongo-1 Starting 
+ Container study-tracker-mongo-1 Started 
+ Container study-tracker-mongo-1 Waiting 
+ Container study-tracker-mongo-1 Healthy 
+ Container study-tracker-api-1 Starting 
+ Container study-tracker-api-1 Started 
+ Container study-tracker-nginx-1 Starting 
+ Container study-tracker-nginx-1 Started 
+
+$ curl -s 'http://localhost:8080/api/tasks?limit=1'
+{"items":[{"title":"Survive docker compose down","course":{"code":"CMP309","name":"Web Programming","id":"6b240bc81dae1f5a87bb5946"},"status":"todo","createdAt":"2026-12-17T16:21:36.485Z","updatedAt":"2026-12-17T16:21:36.485Z","id":"6b240c10de59b969f3d6d17b"}],"page":1,"limit":1,"total":10}
+```
+
+The task created before `down` is still the newest task after `up -d`, because MongoDB keeps its files in the named volume `mongo-data`, which `down` does not remove. **`docker compose down -v` would also have deleted the named volume, so the whole database (all courses and tasks, and the root user) would be gone and MongoDB would start empty.**
+
+### 4.5 Client refresh on `/courses/<id>` in the Compose stack
+
+I opened `http://localhost:8080/courses/6b240bc81dae1f5a87bb5946` directly in a new tab (same as pressing F5 on that page). nginx has no file with that path, so `try_files $uri $uri/ /index.html` returned `index.html` with status 200, React Router read the URL and the course page loaded its data from `/api/courses/<id>` and `/api/tasks?course=<id>`:
+
+![Course page after a browser refresh](docs/course-page-after-refresh.jpg)
+
+```
+$ curl -s -o /dev/null -w '%{http_code} %{content_type}\n' http://localhost:8080/courses/6b240bc81dae1f5a87bb5946
+200 text/html
+```
+
+The same works in development: Vite's dev server also falls back to `index.html` for unknown paths, so refreshing `http://localhost:5173/courses/<id>` shows the course page.
+
+### 4.6 A deliberate failure: the API container is stopped
+
+```
+$ docker compose stop api
+ Container study-tracker-api-1 Stopping 
+ Container study-tracker-api-1 Stopped 
+
+$ curl -s -i http://localhost:8080/api/tasks
+HTTP/1.1 502 Bad Gateway
+Content-Type: application/json
+
+{"error":{"status":502,"message":"The API is not available right now","details":[]}}
+
+
+$ docker compose start api
+ Container study-tracker-mongo-1 Waiting 
+ Container study-tracker-mongo-1 Healthy 
+ Container study-tracker-api-1 Starting 
+ Container study-tracker-api-1 Started 
+
+$ curl -s -o /dev/null -w '%{http_code}
+' http://localhost:8080/api/tasks
+200
+```
+
+With the API stopped, nginx is still running and receives the request, but it cannot open a connection to `api:3000`, so it answers **502 Bad Gateway** (the upstream server is not available). I added an `error_page 502 503 504` rule for `/api/`, so even this answer uses the API's JSON error shape instead of nginx's HTML page. After `docker compose start api` the same request returns 200 again; nobody had to restart nginx.
+
+### 4.7 MongoDB requires authentication
+
+```
+$ docker compose exec mongo mongosh --quiet study_tracker --eval 'db.tasks.countDocuments()'
+MongoServerError: Command aggregate requires authentication
+
+$ docker compose exec mongo mongosh --quiet -u "$MONGO_ROOT_USER" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin study_tracker --eval 'db.tasks.countDocuments()'
+10
+```
+
+Without a user, MongoDB refuses the command (`requires authentication`). With the root user from `.env` the same command works. (The variables are read from my shell so the password does not appear here.)
