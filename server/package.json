@@ -1,0 +1,21 @@
+{
+  "name": "study-tracker-server",
+  "version": "1.0.0",
+  "description": "Study Tracker REST API (Express 5 + Mongoose)",
+  "type": "module",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file=.env --watch server.js",
+    "seed": "node --env-file=.env seed.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "mongoose": "^9.13.6"
+  }
+}
